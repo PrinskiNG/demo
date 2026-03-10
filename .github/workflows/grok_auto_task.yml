@@ -1,0 +1,99 @@
+name: Run Grok Auto Task
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 0 * * *'  # daily at 00:00 UTC
+
+jobs:
+  run-grok-task:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: "3.10"
+
+      - name: Install system deps for Playwright
+        run: |
+          set -eux
+          sudo apt-get update -y
+          sudo apt-get install -y \
+            libnss3 libatk1.0-0 libatk-bridge2.0-0 \
+            libcups2 libxss1 libasound2 libgbm1 \
+            libgtk-3-0 ca-certificates dnsutils curl
+
+      - name: Install Python deps & Playwright browsers
+        run: |
+          set -eux
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt || true
+          else
+            pip install requests playwright PyNaCl || true
+          fi
+          python -m playwright install --with-deps chromium
+
+      - name: Network & DNS checks
+        run: |
+          set -eux
+          echo "=== DNS: api.openrouter.ai ==="
+          dig +short api.openrouter.ai || true
+          echo "=== DNS: openrouter.ai ==="
+          dig +short openrouter.ai || true
+          echo "=== curl openrouter.ai (HEAD) ==="
+          curl -vI https://openrouter.ai/ || true
+          echo "=== curl api.openrouter.ai (HEAD) ==="
+          curl -vI https://api.openrouter.ai/ || true
+          echo "=== python getaddrinfo test ==="
+          python3 - <<'PY'
+          import socket
+          for host in ("api.openrouter.ai", "openrouter.ai"):
+              try:
+                  addrs = socket.getaddrinfo(host, 443)
+                  print(host, "->", len(addrs), "addrs")
+              except Exception as e:
+                  print(host, "ERR", e)
+          PY
+
+      - name: Run grok_auto_task.py
+        env:
+          KIMI_API_KEY:          ${{ secrets.KIMI_API_KEY }}
+          OPENROUTER_API_KEY:    ${{ secrets.OPENROUTER_API_KEY }}
+          SUPER_GROK_COOKIES:    ${{ secrets.SUPER_GROK_COOKIES }}
+          PAT_FOR_SECRETS:       ${{ secrets.PAT_FOR_SECRETS }}
+          GITHUB_REPOSITORY:     ${{ github.repository }}
+          FEISHU_WEBHOOK_URL:    ${{ secrets.FEISHU_WEBHOOK_URL }}
+          FEISHU_WEBHOOK_URL_1:  ${{ secrets.FEISHU_WEBHOOK_URL_1 }}
+          FEISHU_WEBHOOK_URL_2:  ${{ secrets.FEISHU_WEBHOOK_URL_2 }}
+          FEISHU_WEBHOOK_URL_3:  ${{ secrets.FEISHU_WEBHOOK_URL_3 }}
+          OPENROUTER_ENDPOINTS:  ${{ secrets.OPENROUTER_ENDPOINTS || 'https://openrouter.ai/api/v1/chat/completions,https://api.openrouter.ai/v1/chat/completions' }}
+          OPENROUTER_MODEL:      ${{ secrets.OPENROUTER_MODEL || 'anthropic/claude-3-5-sonnet' }}
+          KIMI_TEMPERATURE:      ${{ secrets.KIMI_TEMPERATURE || '1.0' }}
+          HTTPS_PROXY:           ${{ secrets.HTTPS_PROXY || '' }}
+        run: |
+          set -eux
+          export PYTHONUTF8=1
+          echo "OPENROUTER_ENDPOINTS=$OPENROUTER_ENDPOINTS"
+          echo "OPENROUTER_MODEL=$OPENROUTER_MODEL"
+          echo "KIMI_TEMPERATURE=$KIMI_TEMPERATURE"
+          mkdir -p debug_outputs
+          python3 grok_auto_task.py || true
+          echo "=== debug_outputs listing ==="
+          ls -la debug_outputs || true
+          if [ -f debug_outputs/summary.json ]; then
+            echo "=== summary.json ==="
+            cat debug_outputs/summary.json || true
+          fi
+
+      - name: Upload debug outputs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: grok-debug-outputs
+          path: debug_outputs/
